@@ -51,6 +51,8 @@ The app stops itself after 30 restaurant searches and 100 place lookups per day 
 The workflow in `.github/workflows/pages.yml` runs the tests and deploys on every push to `main`.
 Turn it on once under **Settings → Pages → Build and deployment → Source: GitHub Actions**.
 
+GitHub Pages lets browsers keep files for 10 minutes, so a phone could load a new page with the previous deploy's stylesheet and scripts. To stop that, each deploy gives the stylesheet and scripts their own addresses (`styles.css?v=<commit>`, see `scripts/stamp-version.mjs`), and the service worker always checks the page itself with the server.
+
 ## How it's built
 
 | Element | Where | What it does |
@@ -63,7 +65,7 @@ Turn it on once under **Settings → Pages → Build and deployment → Source: 
 | Vote logic | `src/vote.js` | Group vote: what a tap does to a ballot, vetoes, adding up ballots, random tie-break. Pure functions, unit-tested. |
 | Pen marks | `src/marks.js`, `src/prng.js` | Generates the hand-drawn strokes as SVG paths: loops fitted round a word, strikes, ticks, tally strokes. Seeded, so the same word always gets the same loop. Pure functions, unit-tested. |
 | Typefaces | `fonts/` | Caprasimo and Archivo, hosted with the site (no requests to Google Fonts, and they work offline). Both are under the SIL Open Font License; the licence texts are in the folder. |
-| Installable app | `manifest.webmanifest`, `sw.js`, `icons/` | Lets you add the site to a phone's home screen. The service worker is network-first, so new deploys show up on the next load, and the app still opens offline. |
+| Installable app | `manifest.webmanifest`, `sw.js`, `icons/` | Lets you add the site to a phone's home screen. The service worker checks the page with the server on every load, so a new deploy shows up straight away and never mixes with the previous one, and the app still opens offline. |
 | App controller | `src/app.js` | Geolocation, the place picker, scan flow, rendering, drawing pen marks, the group vote, the "this or that" duel and Surprise me. Saves your criteria in localStorage. |
 | Tests | `tests/` | `node:test` unit tests for the cuisine, vote, pen-mark and place-picker logic. |
 | CI/CD | `.github/workflows/pages.yml` | Runs the tests, then publishes to GitHub Pages. |
