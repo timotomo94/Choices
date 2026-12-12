@@ -46,6 +46,8 @@ jobs:
         env:
           GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
         run: node scripts/inject-key.mjs _site/config.js
+      - name: Give this deploy its own file addresses
+        run: node scripts/stamp-version.mjs _site "${GITHUB_SHA::12}"
       - uses: actions/upload-pages-artifact@v3
       - id: deployment
         uses: actions/deploy-pages@v4
