@@ -2,7 +2,7 @@
 
 A static web app (hosted on GitHub Pages) that helps you decide where to eat:
 
-1. Gets your location from the browser.
+1. Gets your location from the browser, or searches near a place you pick by name (*Search near → Change*: type a neighbourhood, street or place and choose a suggestion).
 2. Finds restaurants nearby with the Google Places API (New).
 3. Keeps only places that are **open now** and meet your **minimum rating and review count**.
 4. Groups them **by cuisine**.
@@ -21,7 +21,7 @@ Without an API key it runs on demo data, so you can try it right away (`index.ht
 
 ```sh
 npm start   # serves the folder on http://localhost:8000 (needs Python 3)
-npm test    # unit tests for the filtering and grouping logic (Node 22+)
+npm test    # unit tests for the cuisine, vote, pen-mark and place-picker logic (Node 22+)
 ```
 
 Geolocation only works on `https://` or `http://localhost`.
@@ -38,7 +38,13 @@ Geolocation only works on `https://` or `http://localhost`.
 
 Visitors of the live site can still see a browser key; the restrictions above are what limit its use.
 
-**Cost:** each scan makes 1 Text Search request (20 places). *Show more places* fetches the next 20, up to 60, at 1 request each. The app asks for rating and opening hours, so Google bills these requests at the Places "Enterprise" SKU, which currently includes 1,000 free requests per month (terms can differ for EEA billing addresses). Results are reused for 10 minutes for the same spot, radius, rating step and open-now setting, so going back or changing the review filter doesn't make a new request. The app also stops itself after 30 Google requests per day per browser (`DAILY_REQUEST_LIMIT` in `src/app.js`); that only limits your own use, so the Google-side quota is still the real safety net. See Google's pricing page for current prices.
+**Cost:** each scan makes 1 Text Search request (20 places). *Show more places* fetches the next 20, up to 60, at 1 request each. The app asks for rating and opening hours, so Google bills these requests at the Places "Enterprise" SKU, which currently includes 1,000 free requests per month (terms can differ for EEA billing addresses). Results are reused for 10 minutes for the same spot, radius, rating step and open-now setting, so going back or changing the review filter doesn't make a new request.
+
+Picking a place by name uses two other Places API (New) requests, each with 10,000 free per month: **Autocomplete** for the suggestions (sent after a short pause in typing, not on every letter) and one **Place Details** lookup for the chosen place's position (location field only, so it stays at the cheapest "Essentials" price). Both share a session token, so Google bills one search as a session. Same key, same API: nothing extra to enable.
+
+The app stops itself after 30 restaurant searches and 100 place lookups per day per browser (`DAILY_LIMITS` in `src/app.js`); that only limits your own use, so the Google-side quota is still the real safety net. See Google's pricing page for current prices.
+
+**Attribution:** Google's policy requires the Google Maps logo next to Places data shown without a Google map, so the official logo (`icons/google-maps-*.svg`, from Google's attribution assets) sits under each list of Google results and suggestions. It is left out on demo data.
 
 ## Deploy to GitHub Pages
 
@@ -51,14 +57,15 @@ Turn it on once under **Settings → Pages → Build and deployment → Source: 
 |---|---|---|
 | Page and views | `index.html`, `styles.css` | Mobile-first single page: criteria, cuisine list, cuisine detail, duel, pick, ballot, vote result. Light and dark theme. See *Design* below. |
 | Config | `config.js` | Public runtime config (the restricted API key). |
+| Place picker | `src/locations.js` | Suggestions while typing (Autocomplete (New)) and the chosen place's position (Place Details (New)), with a session token. Demo mode uses a built-in list of neighbourhoods. The chosen place lasts until the app is closed (sessionStorage), so a fresh start searches where you are. |
 | Places provider | `src/places.js` | Calls Places API (New) Text Search over REST. Google filters by open-now and minimum rating, and pages through up to 60 results. Leaves out non-food places (hotels, landmarks) and normalizes results. Also contains the demo-data provider. |
 | Cuisine logic | `src/cuisine.js` | Maps Google place types to cuisines, filters by your criteria, ranks places by review-weighted rating, groups and sorts cuisines, makes weighted random picks. Pure functions, unit-tested. |
 | Vote logic | `src/vote.js` | Group vote: what a tap does to a ballot, vetoes, adding up ballots, random tie-break. Pure functions, unit-tested. |
 | Pen marks | `src/marks.js`, `src/prng.js` | Generates the hand-drawn strokes as SVG paths: loops fitted round a word, strikes, ticks, tally strokes. Seeded, so the same word always gets the same loop. Pure functions, unit-tested. |
 | Typefaces | `fonts/` | Caprasimo and Archivo, hosted with the site (no requests to Google Fonts, and they work offline). Both are under the SIL Open Font License; the licence texts are in the folder. |
 | Installable app | `manifest.webmanifest`, `sw.js`, `icons/` | Lets you add the site to a phone's home screen. The service worker is network-first, so new deploys show up on the next load, and the app still opens offline. |
-| App controller | `src/app.js` | Geolocation, scan flow, rendering, drawing pen marks, the group vote, the "this or that" duel and Surprise me. Saves your criteria in localStorage. |
-| Tests | `tests/` | `node:test` unit tests for the cuisine, vote and pen-mark logic. |
+| App controller | `src/app.js` | Geolocation, the place picker, scan flow, rendering, drawing pen marks, the group vote, the "this or that" duel and Surprise me. Saves your criteria in localStorage. |
+| Tests | `tests/` | `node:test` unit tests for the cuisine, vote, pen-mark and place-picker logic. |
 | CI/CD | `.github/workflows/pages.yml` | Runs the tests, then publishes to GitHub Pages. |
 
 ### Design
@@ -74,9 +81,7 @@ All colours and sizes are tokens at the top of `styles.css`.
 
 ### Possible next steps
 
-- Enter an address by hand when location is denied (Places Autocomplete or Geocoding).
 - A map view of results (would need the Maps JavaScript API again).
 - More filters: price level, walking time, "open for at least another hour", dietary options.
-- Cache results for a few minutes to save API calls.
 - Voting from everyone's own phone through a shared link (needs a small backend).
 - A small serverless proxy (for example a Cloudflare Worker) if you'd rather keep the key off the client.
