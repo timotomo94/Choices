@@ -25,6 +25,8 @@
     <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol>
     <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M20 12H5M11 6l-6 6 6 6"/></symbol>
     <symbol id="i-arrow-out" viewBox="0 0 24 24"><path d="M7 17 17 7M8 7h9v9"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21.5s-6.5-6-6.5-11.5a6.5 6.5 0 0 1 13 0c0 5.5-6.5 11.5-6.5 11.5z"/><circle cx="12" cy="10" r="2.4"/></symbol>
+    <symbol id="i-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 2.6 2.84 6.1 6.66.83-4.9 4.6 1.27 6.6L12 17.5l-5.87 3.23 1.27-6.6-4.9-4.6 6.66-.83z"/></symbol>
   </svg>
 
@@ -41,6 +43,27 @@
       <p class="lead">Scan what’s open nearby, sort it by cuisine, then let the table vote.</p>
 
       <form id="criteria">
+        <div class="field location">
+          <div class="field-head">
+            <span class="label" id="location-label">Search near</span>
+            <button class="text-button" type="button" id="location-change" aria-expanded="false" aria-controls="location-picker">Change</button>
+          </div>
+          <div class="location-value" id="location-value">
+            <svg class="icon" aria-hidden="true"><use id="location-icon" href="#i-locate"/></svg>
+            <span class="location-text">
+              <span class="location-name" id="location-name">Where you are</span>
+              <span class="location-detail" id="location-detail" hidden></span>
+            </span>
+            <span class="gmp-credit" id="location-credit" hidden></span>
+          </div>
+          <div class="picker" id="location-picker" hidden>
+            <input type="search" id="location-input" placeholder="Neighbourhood, street or place" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-labelledby="location-label">
+            <ul class="suggestions" id="location-suggestions" aria-label="Matching places"></ul>
+            <p class="gmp-credit" id="location-suggestions-credit" hidden></p>
+            <p class="smallprint" id="location-demo-note" hidden>Demo mode: a few sample neighbourhoods.</p>
+            <p class="status" id="location-status" role="status" aria-live="polite"></p>
+          </div>
+        </div>
         <label class="field">
           <span class="field-head"><span class="label">Search radius</span><output id="radius-out">1.5 km</output></span>
           <input type="range" name="radius" min="500" max="5000" step="250" value="1500">
@@ -63,7 +86,7 @@
           <span>Only places that are open now</span>
         </label>
 
-        <button class="primary" type="submit" id="scan">Find food near me<svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg></button>
+        <button class="primary" type="submit" id="scan"><span id="scan-label">Find food near me</span><svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg></button>
         <p class="status" id="status" role="status" aria-live="polite"></p>
 
         <details class="advanced">
@@ -87,6 +110,7 @@
         </div>
       </div>
       <ol class="menu" id="cuisine-list"></ol>
+      <p class="gmp-credit"></p>
       <button class="secondary wide" type="button" id="load-more" hidden>Show more places</button>
       <p class="smallprint" id="requests-left" hidden></p>
       <p class="status error" id="more-status" role="status" aria-live="polite"></p>
@@ -99,6 +123,7 @@
       <p class="eyebrow" id="detail-count"></p>
       <h2 id="detail-title"></h2>
       <ol class="places" id="place-list"></ol>
+      <p class="gmp-credit"></p>
     </section>
 
     <!-- 4. This-or-that duel between cuisines -->
@@ -110,6 +135,7 @@
         <span class="vs" aria-hidden="true">or</span>
         <button type="button" class="duel-option" id="duel-b"></button>
       </div>
+      <p class="gmp-credit"></p>
       <button class="link" type="button" id="duel-cancel"><svg class="icon" aria-hidden="true"><use href="#i-arrow-left"/></svg>Back to all cuisines</button>
     </section>
 
@@ -118,6 +144,7 @@
       <p class="eyebrow">You’re having</p>
       <h2 class="headline"><span class="circled" id="pick-cuisine"></span></h2>
       <ol class="places solo" id="pick-place"></ol>
+      <p class="gmp-credit"></p>
       <div class="actions">
         <button class="secondary" type="button" id="pick-again">Spin again</button>
         <button class="secondary" type="button" id="pick-more">See all options</button>
@@ -151,6 +178,7 @@
       <ol class="count" id="vote-tally"></ol>
       <p class="section-label" id="vote-places-title"></p>
       <ol class="places" id="vote-places"></ol>
+      <p class="gmp-credit"></p>
       <div class="actions">
         <button class="secondary" type="button" id="vote-again">Vote again</button>
         <button class="secondary" type="button" id="vote-result-back">All cuisines</button>
@@ -158,6 +186,6 @@
     </section>
   </main>
 
-  <footer class="footer">Place data © Google. Ratings and opening hours can be out of date.</footer>
+  <footer class="footer">Ratings and opening hours can be out of date.</footer>
 </body>
 </html>

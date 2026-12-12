@@ -29,7 +29,7 @@ function boundsAround({ lat, lng }, radius) {
   return { low: { latitude: lat - dLat, longitude: lng - dLng }, high: { latitude: lat + dLat, longitude: lng + dLng } };
 }
 
-function googleError(status, error) {
+export function googleError(status, error) {
   if (status === 403) return 'Google rejected the API key. Check that the Places API (New) is enabled and this site is an allowed website for the key.';
   if (status === 429) return 'Google\'s request limit for this key was reached. Try again later.';
   return `Google Places error: ${error?.message ?? `HTTP ${status}`}`;

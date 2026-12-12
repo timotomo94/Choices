@@ -1,4 +1,5 @@
 import { filterPlaces, groupByCuisine, weightedPick } from './cuisine.js';
+import { matchDemoLocations, locateGoogle, newSessionToken, suggestGoogle } from './locations.js';
 import { CROSS, TICKS, loopPath, strikePath, tallyStrokes } from './marks.js';
 import { searchDemo, searchGoogle } from './places.js';
 import { seedFrom } from './prng.js';
@@ -7,15 +8,29 @@ import { VETO, decideVote, tapBallot, vetoBallot } from './vote.js';
 const $ = (sel) => document.querySelector(sel);
 const KEY_STORAGE = 'choices.apiKey';
 const CRITERIA_STORAGE = 'choices.criteria';
+// A chosen place lasts until the app is closed, so a fresh start searches where you are.
+const LOCATION_STORAGE = 'choices.location';
 const DEMO_CENTER = { lat: 52.52, lng: 13.405 }; // Berlin, used when location is unavailable in demo mode
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
-// Google gives 1,000 free Text Search (Enterprise) requests a month; 30 a day stays under that.
-// This is per browser: it protects against our own overuse, not against someone copying the key.
-const DAILY_REQUEST_LIMIT = 30;
-const USAGE_STORAGE = 'choices.usage';
+// Daily caps that keep us inside Google's free monthly allowances: 1,000 restaurant searches
+// (Text Search Enterprise), so 30 a day; 10,000 each of place suggestions and place lookups,
+// so 100 of those together a day. Per browser: they protect against our own overuse, not
+// against someone copying the key.
+const DAILY_LIMITS = { search: 30, lookup: 100 };
+const USAGE_STORAGE = { search: 'choices.usage', lookup: 'choices.usage.lookup' };
+const LIMIT_MESSAGES = {
+  search: `Daily limit reached (${DAILY_LIMITS.search} Google requests) to stay within the free allowance. Try again tomorrow.`,
+  lookup: `Daily limit reached (${DAILY_LIMITS.lookup} place lookups) to stay within the free allowance. Try again tomorrow.`,
+};
+const SUGGEST_DELAY_MS = 300; // wait for a pause in typing before asking Google
 
-const state = { search: null, criteria: null, groups: [], duel: null, lastPickCuisine: null, vote: null };
+const state = {
+  search: null, criteria: null, groups: [], duel: null, lastPickCuisine: null, vote: null,
+  location: null, // a chosen place to search from, or null for where the phone is
+  near: null, // the name of the place the shown results are around, if not where you are
+  lastFix: null, // the phone's last known position, to rank suggestions near it
+};
 
 // Recent searches, kept in memory only, so scanning again from roughly the same spot,
 // or changing only the review filter, doesn't cost another API request.
@@ -28,12 +43,10 @@ function searchKey({ center, radius, minRating, openOnly }, demo) {
     Math.floor(minRating * 2) / 2, openOnly].join('|');
 }
 
-function spendRequest() {
-  if (requestsUsedToday() >= DAILY_REQUEST_LIMIT) {
-    throw new Error(`Daily limit reached (${DAILY_REQUEST_LIMIT} Google requests) to stay within the free allowance. Try again tomorrow.`);
-  }
+function spendRequest(kind = 'search') {
+  if (requestsUsedToday(kind) >= DAILY_LIMITS[kind]) throw new Error(LIMIT_MESSAGES[kind]);
   // Counted before the call: a request that fails halfway may still be billed.
-  recordRequests(1);
+  recordRequests(kind, 1);
 }
 
 function fetchPage(params, demo, pageToken) {
@@ -84,25 +97,26 @@ function save(key, value) {
 // ---------- daily request guard ----------
 
 // Mirrors storage so the guard still works for this page when localStorage is blocked.
-let usageFallback = { day: '', count: 0 };
+const usageFallback = { search: { day: '', count: 0 }, lookup: { day: '', count: 0 } };
 
 const today = () => new Date().toLocaleDateString('sv'); // local date as YYYY-MM-DD
 
-function readUsage() {
-  let usage = usageFallback;
+function readUsage(kind) {
+  let usage = usageFallback[kind];
   try {
-    usage = JSON.parse(load(USAGE_STORAGE)) ?? usageFallback;
+    usage = JSON.parse(load(USAGE_STORAGE[kind])) ?? usageFallback[kind];
   } catch { /* ignore bad saved data */ }
   return usage.day === today() ? usage : { day: today(), count: 0 };
 }
 
-function requestsUsedToday() {
-  return Math.max(readUsage().count, usageFallback.day === today() ? usageFallback.count : 0);
+function requestsUsedToday(kind = 'search') {
+  const fallback = usageFallback[kind];
+  return Math.max(readUsage(kind).count, fallback.day === today() ? fallback.count : 0);
 }
 
-function recordRequests(n) {
-  usageFallback = { day: today(), count: requestsUsedToday() + n };
-  save(USAGE_STORAGE, JSON.stringify(usageFallback));
+function recordRequests(kind, n) {
+  usageFallback[kind] = { day: today(), count: requestsUsedToday(kind) + n };
+  save(USAGE_STORAGE[kind], JSON.stringify(usageFallback[kind]));
 }
 
 function apiKey() {
@@ -244,6 +258,7 @@ function showResults() {
   const { groups } = state;
 
   $('#results-criteria').textContent = [
+    state.near && `Near ${state.near}`,
     criteria.openOnly ? 'Open now' : 'Open or closed',
     `within ${fmtDistance(criteria.radius)}`,
     `rated ${criteria.minRating.toFixed(1)}+`,
@@ -268,9 +283,9 @@ function showResults() {
   $('#cuisine-list').hidden = groups.length === 0;
 
   $('#load-more').hidden = !search.nextPageToken;
-  const left = Math.max(0, DAILY_REQUEST_LIMIT - requestsUsedToday());
+  const left = Math.max(0, DAILY_LIMITS.search - requestsUsedToday());
   $('#requests-left').hidden = search.demo;
-  $('#requests-left').textContent = `${left} of ${DAILY_REQUEST_LIMIT} Google requests left today.${search.nextPageToken ? ' Showing more uses one.' : ''}`;
+  $('#requests-left').textContent = `${left} of ${DAILY_LIMITS.search} Google requests left today.${search.nextPageToken ? ' Showing more uses one.' : ''}`;
   show('view-results');
 }
 
@@ -497,6 +512,210 @@ function finishVote() {
   $('#vote-tally').querySelectorAll('.vetoed .circled').forEach((name) => penMark(name, 'strike'));
 }
 
+// ---------- where to search: here, or a place picked by name ----------
+
+// The open picker: typing asks for suggestions after a pause; picking one looks up its position.
+const picker = {
+  timer: 0, // pending suggestion request
+  controller: null, // in-flight suggestion request, aborted when the text changes
+  session: null, // Google session token, from the first suggestion to the place lookup
+  results: [], // suggestions on screen
+  chooseFirst: false, // Enter was pressed before suggestions arrived
+  locating: false, // looking up the position of the place picked
+  generation: 0, // bumped on open and close, so late answers for an old picker are ignored
+};
+
+/**
+ * A picked place as a short name and the rest: "Kreuzberg, Friedrichshain-Kreuzberg" in "Berlin,
+ * Germany" reads as "Kreuzberg" over "Friedrichshain-Kreuzberg, Berlin, Germany".
+ */
+function placeLabel({ name, detail = '' }) {
+  const [first, ...rest] = name.split(', ');
+  return { name: first, detail: [...rest, detail].filter(Boolean).join(', ') };
+}
+
+/** Shows where the next search will be: "Where you are", or the place picked. */
+function renderLocation() {
+  const place = state.location;
+  const label = place ? placeLabel(place) : { name: 'Where you are', detail: '' };
+  $('#location-name').textContent = label.name;
+  $('#location-detail').textContent = label.detail;
+  $('#location-detail').hidden = !label.detail;
+  $('#location-credit').hidden = place?.source !== 'google';
+  $('#location-value').toggleAttribute('data-custom', Boolean(place));
+  $('#location-icon').setAttribute('href', place ? '#i-pin' : '#i-locate');
+  $('#scan-label').textContent = place ? 'Find food there' : 'Find food near me';
+}
+
+function setLocation(place) {
+  state.location = place;
+  try {
+    if (place) sessionStorage.setItem(LOCATION_STORAGE, JSON.stringify(place));
+    else sessionStorage.removeItem(LOCATION_STORAGE);
+  } catch { /* storage blocked: the choice still holds until the page closes */ }
+  closePicker();
+  renderLocation();
+  $('#location-change').focus();
+}
+
+function openPicker({ focus = true } = {}) {
+  picker.generation++;
+  $('#location-picker').hidden = false;
+  $('#location-value').hidden = true;
+  $('#location-change').textContent = 'Cancel';
+  $('#location-change').setAttribute('aria-expanded', 'true');
+  $('#location-input').value = '';
+  renderSuggestions([]);
+  if (focus) $('#location-input').focus();
+}
+
+function closePicker() {
+  picker.generation++;
+  clearTimeout(picker.timer);
+  picker.controller?.abort();
+  Object.assign(picker, { timer: 0, controller: null, session: null, results: [], chooseFirst: false, locating: false });
+  $('#location-picker').hidden = true;
+  $('#location-value').hidden = false;
+  $('#location-change').textContent = 'Change';
+  $('#location-change').setAttribute('aria-expanded', 'false');
+}
+
+function setPickerStatus(text, isError = false) {
+  const status = $('#location-status');
+  status.textContent = text;
+  status.classList.toggle('error', isError);
+}
+
+function suggestionRow(place, { here = false } = {}) {
+  return el('li', {}, el('button', { type: 'button', class: 'suggestion', onclick: () => chooseLocation(here ? null : place) }, [
+    icon(here ? 'locate' : 'pin'),
+    el('span', { class: 'suggestion-text' }, [
+      el('span', { class: 'suggestion-name' }, place.name),
+      place.detail ? el('span', { class: 'suggestion-detail' }, place.detail) : null,
+    ]),
+  ]));
+}
+
+/** Lists the suggestions, after a way back to where you are if a place is picked now. */
+function renderSuggestions(results, query = '') {
+  picker.results = results;
+  $('#location-suggestions').replaceChildren(
+    ...(state.location ? [suggestionRow({ name: 'Where you are', detail: 'Uses your phone’s location' }, { here: true })] : []),
+    ...results.map((place) => suggestionRow(place)),
+  );
+  $('#location-suggestions-credit').hidden = results[0]?.source !== 'google';
+  $('#location-demo-note').hidden = results[0]?.source !== 'demo';
+  setPickerStatus(query && !results.length ? `Nothing found for “${query}”.` : '');
+}
+
+function onLocationInput() {
+  const query = $('#location-input').value.trim();
+  clearTimeout(picker.timer);
+  picker.controller?.abort();
+  Object.assign(picker, { timer: 0, controller: null, chooseFirst: false });
+  if (query.length < 2) return renderSuggestions([]);
+  if (isDemo()) return renderSuggestions(matchDemoLocations(query), query);
+  picker.timer = setTimeout(() => fetchSuggestions(query), SUGGEST_DELAY_MS);
+}
+
+async function fetchSuggestions(query) {
+  picker.timer = 0;
+  const controller = new AbortController();
+  picker.controller = controller;
+  try {
+    spendRequest('lookup');
+    picker.session ??= newSessionToken();
+    // Rank suggestions near the place already picked, or else near the phone.
+    const near = state.location ?? state.lastFix;
+    const results = await suggestGoogle({ apiKey: apiKey(), input: query, sessionToken: picker.session, near, signal: controller.signal });
+    if (picker.controller !== controller) return; // the text changed meanwhile
+    renderSuggestions(results, query);
+    if (picker.chooseFirst && results.length) chooseLocation(results[0]);
+  } catch (err) {
+    if (err.name === 'AbortError' || picker.controller !== controller) return;
+    console.error(err);
+    setPickerStatus(err.message || 'Something went wrong.', true);
+  } finally {
+    if (picker.controller === controller) Object.assign(picker, { controller: null, chooseFirst: false });
+  }
+}
+
+/** Enter in the search box: take the first suggestion, or the first one to arrive. */
+function chooseFirstSuggestion() {
+  if (picker.results.length) return chooseLocation(picker.results[0]);
+  const query = $('#location-input').value.trim();
+  if (query.length < 2 || isDemo()) return;
+  picker.chooseFirst = true;
+  if (picker.timer) {
+    clearTimeout(picker.timer);
+    fetchSuggestions(query);
+  }
+}
+
+/** Picks a place to search from, or null for where you are. Google places need one lookup for their position. */
+async function chooseLocation(place) {
+  if (!place) return setLocation(null);
+  if (place.lat != null) return setLocation(place);
+  if (picker.locating) return;
+  const generation = picker.generation;
+  picker.locating = true;
+  setPickerStatus(`Finding ${place.name}…`);
+  try {
+    spendRequest('lookup');
+    const { lat, lng } = await locateGoogle({ apiKey: apiKey(), id: place.id, sessionToken: picker.session ?? newSessionToken() });
+    if (picker.generation !== generation) return; // cancelled meanwhile
+    picker.session = null; // the lookup ends the session
+    setLocation({ ...place, lat, lng });
+  } catch (err) {
+    console.error(err);
+    if (picker.generation === generation) setPickerStatus(err.message || 'Something went wrong.', true);
+  } finally {
+    picker.locating = false;
+  }
+}
+
+function initLocation() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(LOCATION_STORAGE) || 'null');
+    if (saved && Number.isFinite(saved.lat) && Number.isFinite(saved.lng)) state.location = saved;
+  } catch { /* storage blocked or bad data: start from where you are */ }
+  renderLocation();
+
+  const togglePicker = () => ($('#location-picker').hidden ? openPicker() : closePicker());
+  $('#location-change').addEventListener('click', togglePicker);
+  $('#location-value').addEventListener('click', () => openPicker());
+  const input = $('#location-input');
+  input.addEventListener('input', onLocationInput);
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      $('#location-suggestions .suggestion')?.focus();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      closePicker();
+      $('#location-change').focus();
+    } else if (event.key === 'Enter') {
+      event.preventDefault(); // don't submit the form: Enter picks a place
+      chooseFirstSuggestion();
+    }
+  });
+  // Arrow keys move through the suggestions; up from the first goes back to the box.
+  $('#location-suggestions').addEventListener('keydown', (event) => {
+    const buttons = [...$('#location-suggestions').querySelectorAll('.suggestion')];
+    const i = buttons.indexOf(document.activeElement);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      buttons[Math.min(i + 1, buttons.length - 1)]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      (i <= 0 ? input : buttons[i - 1]).focus();
+    } else if (event.key === 'Escape') {
+      closePicker();
+      $('#location-change').focus();
+    }
+  });
+}
+
 // ---------- scanning ----------
 
 function readCriteria() {
@@ -515,8 +734,8 @@ function getLocation() {
     navigator.geolocation.getCurrentPosition(
       (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
       (err) => reject(new Error(err.code === err.PERMISSION_DENIED
-        ? 'Location permission was denied. Allow it in your browser settings to find places near you.'
-        : 'Could not determine your location. Try again.')),
+        ? 'Location access is off for this site. Allow it in your browser settings, or choose a place under “Search near”.'
+        : 'Could not determine your location. Try again, or choose a place under “Search near”.')),
       { enableHighAccuracy: false, timeout: 15000, maximumAge: 5 * 60 * 1000 },
     );
   });
@@ -528,24 +747,37 @@ async function scan(event) {
   save(CRITERIA_STORAGE, JSON.stringify(criteria));
   save(KEY_STORAGE, $('#criteria').apiKey.value.trim());
   const demo = isDemo();
+  const place = state.location;
   $('#mode-badge').hidden = !demo;
+  closePicker();
 
   const button = $('#scan');
   button.disabled = true;
   try {
-    setStatus('Finding your location…');
     let center;
-    try {
-      center = await getLocation();
-    } catch (err) {
-      if (!demo) throw err;
-      center = DEMO_CENTER;
+    if (place) {
+      center = { lat: place.lat, lng: place.lng };
+    } else {
+      setStatus('Finding your location…');
+      try {
+        center = await getLocation();
+        state.lastFix = center;
+      } catch (err) {
+        if (!demo) {
+          openPicker({ focus: false }); // offer to type a place instead
+          throw err;
+        }
+        center = DEMO_CENTER;
+      }
     }
 
     setStatus('Looking for restaurants…');
     const { radius, minRating, openOnly } = criteria;
     state.search = await startSearch({ center, radius, minRating, openOnly }, demo);
     state.criteria = criteria;
+    state.near = place ? placeLabel(place).name : null;
+    // Demo results are made up, so they carry no Google Maps credit.
+    document.documentElement.toggleAttribute('data-demo', demo);
     state.lastPickCuisine = null;
     $('#more-status').textContent = '';
     setStatus('');
@@ -580,6 +812,21 @@ function initInstall() {
     $('#install').hidden = true;
   });
   window.addEventListener('appinstalled', () => { $('#install').hidden = true; });
+}
+
+// ---------- Google Maps credit ----------
+
+/**
+ * Google's policy: place data shown without a Google map carries the Google Maps logo next to
+ * it. The official logo files, dark grey on paper, white in dark mode, labelled "Google Maps".
+ */
+function initMapsCredits() {
+  for (const holder of document.querySelectorAll('.gmp-credit')) {
+    holder.replaceChildren(el('picture', {}, [
+      el('source', { srcset: 'icons/google-maps-white.svg', media: '(prefers-color-scheme: dark)' }),
+      el('img', { src: 'icons/google-maps-dark-gray.svg', alt: 'Google Maps', width: 98, height: 18, translate: 'no' }),
+    ]));
+  }
 }
 
 // ---------- wiring ----------
@@ -627,6 +874,8 @@ function init() {
   $('#pick-more').addEventListener('click', () => showDetail(state.lastPickCuisine));
   $('#duel-a').addEventListener('click', () => chooseInDuel('a'));
   $('#duel-b').addEventListener('click', () => chooseInDuel('b'));
+  initLocation();
+  initMapsCredits();
   initPenMarks();
 }
 
